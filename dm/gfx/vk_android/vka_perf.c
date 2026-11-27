@@ -115,6 +115,17 @@ static int span_pct(void) { int vka_floor_adpf(void); int p = VKA_ENV("DM_VK_ADP
 static int64_t span_target(double period_s, int pct) { (void)period_s; int64_t vka_floor_period_ns(void); return vka_floor_period_ns() * pct / 100; }
 uint64_t vka_floor_span_of(uint64_t f); uint64_t vka_frame_start_ns(uint64_t f); uint64_t now_ns(void);
 static void pace_tick(double period_s);
+int vka_adpf_has_gpu(void) { return avail() && H.report2 && H.wd_create && H.wd_gpu && VKA_ENV("DM_VK_ADPF_GPU", 1); }
+static int64_t adpf_cap_period(int64_t base_ns, int cpu_only) {
+    int64_t clamped = vka_cap_period_clamp(base_ns);
+    if (cpu_only && clamped > base_ns) {
+        int cpct = VKA_ENV("DM_VK_ADPF_CAP_PCT", 50);
+        if (cpct < 50) cpct = 50; else if (cpct > 100) cpct = 100;
+        int64_t scaled = clamped * cpct / 100;
+        clamped = scaled > base_ns ? scaled : base_ns;
+    }
+    return clamped < 4000000 ? 4000000 : clamped > 200000000 ? 200000000 : clamped;
+}
 void vka_perf_frame(double period_s) {
     pace_tick(period_s);
     if (period_s > 0.004 && period_s < 0.2) {   // the shortest period the game asked for (vka_dev.c vka_floor_period_ns)
@@ -141,7 +152,8 @@ void vka_perf_frame(double period_s) {
             break;
         }
     }
-    int64_t tgt = pct ? span_target(period_s, pct) : vka_cap_period_clamp(period_s > 0.004 && period_s < 0.2 ? (int64_t)(period_s * 1e9) : 16666667);   // PEANUTS: the frame cap's period for the GPU floor and ADPF (0.1.8)
+    int64_t base = period_s > 0.004 && period_s < 0.2 ? (int64_t)(period_s * 1e9) : 16666667;
+    int64_t tgt = pct ? span_target(period_s, pct) : adpf_cap_period(base, !with_gpu);   // PEANUTS: the frame cap's period for the GPU floor and ADPF (0.1.8) + Mali CPU-only CAP_PCT
     pthread_mutex_lock(&g_mu);
     session_update();
     if (g_s && tgt != g_target) { g_target = tgt; H.target(g_s, tgt); VLOG("ADPF target %.2f ms", tgt / 1e6); }
@@ -290,8 +302,9 @@ void dm_perf_time_constraint(uint64_t period_ns, uint64_t comp_ns) {
     vka_perf_thread(-8);
     if (!avail()) return;
     pthread_mutex_lock(&g_mu);
-    int64_t c_ns = vka_cap_period_clamp((int64_t)period_ns);   // PEANUTS: the frame cap's period for the GPU floor and ADPF (0.1.8)
-    if (!(H.report2 && span_pct()) && period_ns >= 4000000 && period_ns <= 200000000 && c_ns != g_target) { g_target = c_ns; if (g_s) H.target(g_s, g_target); }   // (with DM_VK_ADPF_SPAN vka_perf_frame sets it)
+    int with_gpu = H.report2 && H.wd_create && H.wd_gpu && VKA_ENV("DM_VK_ADPF_GPU", 1);
+    int64_t c_ns = period_ns >= 4000000 && period_ns <= 200000000 ? adpf_cap_period((int64_t)period_ns, !with_gpu) : 0;   // PEANUTS: the frame cap's period for the GPU floor and ADPF (0.1.8) + Mali CPU-only CAP_PCT
+    if (!(H.report2 && span_pct()) && c_ns && c_ns != g_target) { g_target = c_ns; if (g_s) H.target(g_s, g_target); }   // (with DM_VK_ADPF_SPAN vka_perf_frame sets it)
     pthread_mutex_unlock(&g_mu);
 }
 // ---------- The [longframe] line's attribution on the Vulkan replay (hle_nvn.c lf_attr's hooks) ----------

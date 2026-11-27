@@ -79,6 +79,7 @@ void vka_gbar_install(void) {   // vka_dev.c, after vka_enc_install
 void vka_gbar_cb(VkCommandBuffer cb) { vkgb_reset(&G); atomic_store_explicit(&g_tcb, cb, memory_order_relaxed); }
 // Before the command buffer ends (a part of the submission goes to the queue): what is pending or owed, recorded (a barrier in one part covers the parts after it)
 void vka_gbar_settle(VkCommandBuffer cb) { pre(cb, VKGB_C_WORK); }
+void vka_gbar_mark_since_none(VkCommandBuffer cb) { if (cb && cb == atomic_load_explicit(&g_tcb, memory_order_relaxed)) G.since = VKGB_NONE; }
 // A game barrier outside a draw pass (vka_exec.c OP_BARRIER): 1 = taken, 0 = the caller records the full barrier
 int vka_gbar_game(VkCommandBuffer cb, uint32_t bits) {
     if (!cb || cb != atomic_load_explicit(&g_tcb, memory_order_relaxed) || vka_rp_is_open()) { GS.full++; return 0; }

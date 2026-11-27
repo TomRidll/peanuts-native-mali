@@ -24,6 +24,10 @@ int hook_gsl_memory_alloc_pure_64(uint64_t size, uint32_t flags, void *memDesc);
 
 int hook_gsl_memory_free_pure(void *memDesc);
 
+int hook_hw_get_module(const char *id, const void **module);
+
+int hook_hw_get_module_by_class(const char *class_id, const char *inst, const void **module);
+
 #ifdef __cplusplus
 }
 #endif

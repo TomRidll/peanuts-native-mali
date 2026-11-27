@@ -148,6 +148,11 @@ final class Readiness {
                 out.add(new Check(r.title, Status.PASS, "Guest-address memory is available through a tested exported-memory alias (memory.fdAlias=1).", null));
                 continue;
             }
+            if ("1".equals(facts.get("memory.ahbAlias")) && "1".equals(facts.get("memory.ahbGpuCoherent")) && compare("1", r.min) >= 0 &&
+                    (r.fact.equals("ext.VK_EXT_map_memory_placed") || r.fact.equals("feature.memoryMapPlaced") || r.fact.equals("ext.VK_KHR_map_memory2"))) {
+                out.add(new Check(r.title, Status.PASS, "Guest-address memory is available through a GPU-coherent AHardwareBuffer dmabuf alias (memory.ahbAlias=1, memory.ahbGpuCoherent=1).", null));
+                continue;
+            }
             // PEANUTS begin: advertised placed maps that fail a real guest-buffer remap are unusable (#47).
             if (r.fact.equals("feature.memoryMapPlaced") && "0".equals(facts.get("memory.placedUsable"))) {
                 out.add(new Check(r.title, Status.FAIL, "The driver reports placed memory maps, but its guest-buffer remap test failed. " + facts.get("memory.placedProbe"), "driver", r.fact));

@@ -8,6 +8,14 @@ __attribute__((visibility("default"))) void *android_load_sphal_library(const ch
 	return hook_android_load_sphal_library(filename, flags);
 }
 
+__attribute__((visibility("default"))) int hw_get_module(const char *id, const void **module) {
+	return hook_hw_get_module(id, module);
+}
+
+__attribute__((visibility("default"))) int hw_get_module_by_class(const char *class_id, const char *inst, const void **module) {
+	return hook_hw_get_module_by_class(class_id, inst, module);
+}
+
 // Android 16 (API 36) Binder NDK stub for Qualcomm 891.x custom drivers running on Android 15 (API 35)
 __attribute__((visibility("default"))) void AIBinder_Class_setTransactionCodeToFunctionNameMap(void *clazz, void *map) {
 	(void)clazz; (void)map;

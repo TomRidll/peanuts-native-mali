@@ -488,7 +488,7 @@ JNIEXPORT jstring JNICALL Java_dev_nxnative_android_Native_readiness(JNIEnv *env
         if (eq && eq > kv) { *eq = 0; setenv(kv, eq + 1, 1); }
         free(kv);
     }
-    size_t cap = 16384; char *buf = calloc(1, cap);
+    size_t cap = 32768; char *buf = calloc(1, cap);
     if (!buf) return NULL;
     nxhost_vk_readiness(buf, (int)cap);
     jstring s = (*env)->NewStringUTF(env, buf); free(buf);

@@ -1,0 +1,134 @@
+#version 450
+
+// Keep VKA_BC_* constants synchronized with vka_bc_decode.h.
+const uint BC1_RGB   = 1u;
+const uint BC1_RGBA  = 2u;
+const uint BC3       = 4u;
+const uint BC4_UNORM = 5u;
+const uint BC4_SNORM = 6u;
+const uint BC5_UNORM = 7u;
+const uint BC5_SNORM = 8u;
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer SrcBlocks {
+    uint data[];
+} u_src;
+
+layout(set = 0, binding = 1) writeonly uniform image2DArray u_dst;
+
+layout(push_constant) uniform PC {
+    uint bw;
+    uint bh;
+    uint mw;
+    uint mh;
+    uint nl;
+    uint bc_dec;
+    uint bpb_u32;
+} pc;
+
+uint bc4_code(uint w0, uint w1, uint p) {
+    uint bit = 16u + p * 3u;
+    if (bit <= 29u) return (w0 >> bit) & 7u;
+    if (bit >= 32u) return (w1 >> (bit - 32u)) & 7u;
+    return ((w0 >> 31u) & 1u) | ((w1 & 3u) << 1u);
+}
+
+float decode_bc4_unorm(uint w0, uint w1, uint p) {
+    uint a0 = w0 & 0xFFu;
+    uint a1 = (w0 >> 8u) & 0xFFu;
+    float f0 = float(a0) / 255.0;
+    float f1 = float(a1) / 255.0;
+    uint code = bc4_code(w0, w1, p);
+    if (code == 0u) return f0;
+    if (code == 1u) return f1;
+    if (a0 > a1) return (float(8u - code) * f0 + float(code - 1u) * f1) / 7.0;
+    if (code == 6u) return 0.0;
+    if (code == 7u) return 1.0;
+    return (float(6u - code) * f0 + float(code - 1u) * f1) / 5.0;
+}
+
+float decode_bc4_snorm(uint w0, uint w1, uint p) {
+    int s0 = bitfieldExtract(int(w0), 0, 8);
+    int s1 = bitfieldExtract(int(w0), 8, 8);
+    float f0 = max(float(s0) / 127.0, -1.0);
+    float f1 = max(float(s1) / 127.0, -1.0);
+    uint code = bc4_code(w0, w1, p);
+    if (code == 0u) return f0;
+    if (code == 1u) return f1;
+    if (s0 > s1) return (float(8u - code) * f0 + float(code - 1u) * f1) / 7.0;
+    if (code == 6u) return -1.0;
+    if (code == 7u) return 1.0;
+    return (float(6u - code) * f0 + float(code - 1u) * f1) / 5.0;
+}
+
+vec3 unpack_rgb565(uint c) {
+    uint r5 = (c >> 11u) & 31u;
+    uint g6 = (c >> 5u) & 63u;
+    uint b5 = c & 31u;
+    uint r = (r5 << 3u) | (r5 >> 2u);
+    uint g = (g6 << 2u) | (g6 >> 4u);
+    uint b = (b5 << 3u) | (b5 >> 2u);
+    return vec3(float(r), float(g), float(b)) / 255.0;
+}
+
+vec4 decode_bc1_pix(uint w0, uint w1, uint p, bool force_4color, bool opaque) {
+    uint c0 = w0 & 0xFFFFu;
+    uint c1 = w0 >> 16u;
+    vec3 col0 = unpack_rgb565(c0);
+    vec3 col1 = unpack_rgb565(c1);
+    uint code = (w1 >> (p * 2u)) & 3u;
+    if (force_4color || c0 > c1) {
+        if (code == 0u) return vec4(col0, 1.0);
+        if (code == 1u) return vec4(col1, 1.0);
+        if (code == 2u) return vec4((2.0 * col0 + col1) / 3.0, 1.0);
+        return vec4((col0 + 2.0 * col1) / 3.0, 1.0);
+    }
+    if (code == 0u) return vec4(col0, 1.0);
+    if (code == 1u) return vec4(col1, 1.0);
+    if (code == 2u) return vec4(0.5 * (col0 + col1), 1.0);
+    return vec4(0.0, 0.0, 0.0, opaque ? 1.0 : 0.0);
+}
+
+void main() {
+    uint gx = gl_GlobalInvocationID.x;
+    uint gy = gl_GlobalInvocationID.y;
+    uint gz = gl_GlobalInvocationID.z;
+    if (gx >= pc.bw || gy >= pc.bh || gz >= pc.nl) return;
+
+    uint base = ((gz * pc.bh + gy) * pc.bw + gx) * pc.bpb_u32;
+    uint w0 = u_src.data[base];
+    uint w1 = u_src.data[base + 1u];
+    uint w2 = pc.bpb_u32 > 2u ? u_src.data[base + 2u] : 0u;
+    uint w3 = pc.bpb_u32 > 2u ? u_src.data[base + 3u] : 0u;
+
+    uint bx0 = gx * 4u;
+    uint by0 = gy * 4u;
+    for (uint dy = 0u; dy < 4u; dy++) {
+        uint py = by0 + dy;
+        if (py >= pc.mh) break;
+        for (uint dx = 0u; dx < 4u; dx++) {
+            uint px = bx0 + dx;
+            if (px >= pc.mw) break;
+            uint p = dy * 4u + dx;
+            vec4 out_val = vec4(0.0);
+            if (pc.bc_dec == BC4_UNORM) {
+                out_val = vec4(decode_bc4_unorm(w0, w1, p), 0.0, 0.0, 1.0);
+            } else if (pc.bc_dec == BC4_SNORM) {
+                out_val = vec4(decode_bc4_snorm(w0, w1, p), 0.0, 0.0, 1.0);
+            } else if (pc.bc_dec == BC5_UNORM) {
+                out_val = vec4(decode_bc4_unorm(w0, w1, p), decode_bc4_unorm(w2, w3, p), 0.0, 1.0);
+            } else if (pc.bc_dec == BC5_SNORM) {
+                out_val = vec4(decode_bc4_snorm(w0, w1, p), decode_bc4_snorm(w2, w3, p), 0.0, 1.0);
+            } else if (pc.bc_dec == BC1_RGB) {
+                out_val = decode_bc1_pix(w0, w1, p, false, true);
+            } else if (pc.bc_dec == BC1_RGBA) {
+                out_val = decode_bc1_pix(w0, w1, p, false, false);
+            } else if (pc.bc_dec == BC3) {
+                vec4 rgb = decode_bc1_pix(w2, w3, p, true, true);
+                out_val = vec4(rgb.rgb, decode_bc4_unorm(w0, w1, p));
+            }
+            imageStore(u_dst, ivec3(int(px), int(py), int(gz)), out_val);
+        }
+    }
+}

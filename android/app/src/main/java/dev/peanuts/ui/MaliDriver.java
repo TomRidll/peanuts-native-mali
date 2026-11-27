@@ -45,6 +45,6 @@ public final class MaliDriver {
 
     /** The GPU driver page's hint under Add a driver on a Mali or Immortalis phone */
     static String hint() {
-        return "Games need a PanVK build with placed memory maps, and not every build has them. Check the release notes for your GPU model.";
+        return "System Mali drivers on Android 13+ are supported through AHardwareBuffer dmabuf aliasing; custom PanVK builds are optional.";
     }
 }

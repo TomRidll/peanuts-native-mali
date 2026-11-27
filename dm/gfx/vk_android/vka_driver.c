@@ -23,8 +23,10 @@ typedef void *(*open_libvulkan_fn)(int dlopen_mode, int feature_flags, const cha
                                    const char *custom_driver_name, const char *file_redirect_dir, void **user_mapping_handle);
 
 static char g_tag[96];   // the custom driver in use (file-name safe), empty for the system's
+static char g_drv_note[512];
 
 const char *vka_driver_tag(void) { return g_tag[0] ? g_tag : NULL; }
+void vka_driver_clear_tag(void) { g_tag[0] = 0; }
 
 // "libraryName" from a driver folder's meta.json: the one string value the loader needs (a small JSON file; no parser for one key)
 static int meta_library(const char *dir, char *out, size_t cap) {
@@ -82,7 +84,12 @@ static void ubwc_hint(void) {
     setenv("FD_DEV_FEATURES", v >= 700 ? "enable_tp_ubwc_flag_hint=1" : "enable_tp_ubwc_flag_hint=0", 0);
     snprintf(g_ubwc_note, sizeof g_ubwc_note, "Turnip on an Adreno 740 (%s), system driver V@%04d: FD_DEV_FEATURES=%s (DM_VK_TU_UBWC_HINT)", m, v, getenv("FD_DEV_FEATURES"));
 }
-void vka_driver_notes(void) { if (g_ubwc_note[0]) { VLOG("%s", g_ubwc_note); g_ubwc_note[0] = 0; } }   // at device creation, once the log is open
+void vka_driver_notes(void) {
+    if (g_drv_note[0]) { VLOG("%s", g_drv_note); g_drv_note[0] = 0; }
+    const char *tr = getenv("NX_ADRENOTOOLS_TRACE");
+    if (tr && *tr) { static int logged; if (!logged) { logged = 1; VLOG("adrenotools trace: %s", tr); } }
+    if (g_ubwc_note[0]) { VLOG("%s", g_ubwc_note); g_ubwc_note[0] = 0; }
+}   // at device creation, once the log is open
 
 static void *driver_open(void) {
     const char *drv = getenv("DM_VK_DRIVER");
@@ -111,11 +118,13 @@ static void *driver_open(void) {
     void *at = dlopen("libnxadreno.so", RTLD_NOW | RTLD_LOCAL);
     open_libvulkan_fn open_vk = at ? (open_libvulkan_fn)dlsym(at, "adrenotools_open_libvulkan") : NULL;
     if (!open_vk) { VRED("DM_VK_DRIVER: libnxadreno.so not loaded (%s): the system driver is used", dlerror()); return NULL; }
+    unsetenv("NX_ADRENOTOOLS_LOADED"); unsetenv("NX_ADRENOTOOLS_ERR"); unsetenv("NX_ADRENOTOOLS_TRACE");
     void *lib = open_vk(RTLD_NOW, ADRENOTOOLS_DRIVER_CUSTOM, NULL, hook, dir, name, NULL, NULL);
     if (!lib) { VRED("DM_VK_DRIVER: adrenotools could not load %s%s (hooks in %s; logcat tags adrenotools / hook_impl say why): the system driver is used", dir, name, hook); return NULL; }
     const char *base = dir + strlen(dir) - 1; while (base > dir && base[-1] != '/') base--;   // the folder's name, else the library's
     char b[128]; snprintf(b, sizeof b, "%.*s", (int)(dir + strlen(dir) - 1 - base), base);
     set_tag(b[0] ? b : name);
+    snprintf(g_drv_note, sizeof g_drv_note, "custom GPU driver requested: %s%s (hooks in %s)", dir, name, hook);
     VLOG("custom GPU driver: %s%s (hooks in %s), pipeline cache vk_pipelines-%s" VKA_PCACHE_GEN ".bin", dir, name, hook, g_tag);
     return lib;
 }

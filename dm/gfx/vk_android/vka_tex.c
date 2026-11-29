@@ -165,7 +165,7 @@ static int fmt_of_slow(int nf, vka_fmt *o) {
         if (bc_dec && !atomic_exchange(&logged_bc, 1)) {
             if (use_astc)
                 VLOG("BC1-BC7 GPU texture formats unsupported: transcoding BC1/2/3/7 -> ASTC 4x4 (VK_EXT_astc_decode_mode UNORM8=%d; DM_VK_BC_ASTC=0 for RGBA8, DM_VK_ASTC_UNORM8=0 off) and decoding BC4/5/6H on CPU",
-                     V.astc_decode_mode && VKA_ENV("DM_VK_ASTC_UNORM8", V.driver_id == VK_DRIVER_ID_ARM_PROPRIETARY ? 1 : 0));
+                     V.astc_decode_mode && VKA_ENV("DM_VK_ASTC_UNORM8", (V.driver_id == VK_DRIVER_ID_ARM_PROPRIETARY || V.driver_id == VK_DRIVER_ID_MESA_PANVK) ? 1 : 0));
             else
                 VLOG("BC1-BC7 GPU texture formats unsupported: decoding BC textures to RGBA8/R8/R8G8/RGBA16F on CPU (DM_VK_BC_DECODE=0: off)");
         }
@@ -963,9 +963,11 @@ static gw_t *g_gw; static int g_ngw, g_gwcap; static uint64_t g_gwseq = 1, g_gw_
 static uint64_t g_gw_done;   // PEANUTS: (under g_tmu) vka_done() as the last vka_tex_prepare read it for the done writes it dropped (vka_tex_gw_tbuf_pending)
 static _Atomic int g_gw_tb;   // PEANUTS: the entries of g_gw that are a storage texel buffer's stores (GW_OPAQUE with value 1: vka_tex_gw_tbuf), so vka_tex_gw_tbuf_pending need not look when there is none. Changed under g_tmu
 static _Atomic int g_gw_haz;        // active GW_OPAQUE or GW_COPY entries in g_gw (changed under g_tmu)
+static _Atomic int g_gw_nonupd_cnt; // active entries in g_gw not recorded by vka_rp_ub_defer
 static _Atomic uint64_t g_gw_nseq;  // bumped on any non-GW_UPDATE entry (GW_COPY, GW_FILL, GW_OPAQUE)
 uint64_t vka_tex_gw_nonupd_seq(void) { return atomic_load_explicit(&g_gw_nseq, memory_order_acquire); }
-static void gw_add(int kind, uint64_t dst, uint64_t n, uint64_t src, uint32_t value, const void *data) {
+int vka_tex_gw_has_nonupd(void) { return atomic_load_explicit(&g_gw_nonupd_cnt, memory_order_acquire) != 0; }
+static void gw_add_ex(int kind, uint64_t dst, uint64_t n, uint64_t src, uint32_t value, const void *data, int from_ub) {
     if (!n) return;
     vka_tbuf_wrote(dst, n);   // (images of buffer textures over it are copied again at their next use)
     pthread_mutex_lock(&g_tmu);
@@ -976,23 +978,26 @@ static void gw_add(int kind, uint64_t dst, uint64_t n, uint64_t src, uint32_t va
     if (kind == GW_UPDATE)   // the same inline update range again in this submission (Splatoon Raiders' 1,550 occlusion queries: 11,010 updates to 7 ranges): overwrite in place
         for (int i = g_ngw - 1; i >= 0 && i >= g_ngw - 16 && !g_gw[i].fence; i--) {
             if (g_gw[i].kind == GW_COPY) break;
-            if (g_gw[i].kind == GW_UPDATE && g_gw[i].lo == dst && g_gw[i].hi == dst + n && g_gw[i].data) {
+            if (g_gw[i].kind == GW_UPDATE && g_gw[i].lo == dst && g_gw[i].hi == dst + n && g_gw[i].data && (int)g_gw[i].value == from_ub) {
                 memcpy(g_gw[i].data, data, (size_t)n);
                 gw_t w = g_gw[i]; memmove(&g_gw[i], &g_gw[i + 1], (size_t)(g_ngw - 1 - i) * sizeof *g_gw); w.seq = g_gwseq++; g_gw[g_ngw - 1] = w;
                 pthread_mutex_unlock(&g_tmu); return;
             }
             if (g_gw[i].lo < dst + n && dst < g_gw[i].hi) break;
         }
-    uint8_t *cp = NULL; if (kind == GW_UPDATE && (cp = malloc(n))) memcpy(cp, data, n); else if (kind == GW_UPDATE) kind = GW_OPAQUE;
+    uint8_t *cp = NULL; if (kind == GW_UPDATE && (cp = malloc(n))) memcpy(cp, data, n); else if (kind == GW_UPDATE) { kind = GW_OPAQUE; from_ub = 0; value = 0; }
     g_gw[g_ngw++] = (gw_t){dst, dst + n, src, g_gwseq++, 0, (uint32_t)kind, value, cp};
     if (kind == GW_OPAQUE && value) atomic_fetch_add_explicit(&g_gw_tb, 1, memory_order_relaxed);   // PEANUTS: (g_gw_tb)
     if (kind != GW_UPDATE) atomic_fetch_add_explicit(&g_gw_nseq, 1, memory_order_release);
+    if (kind != GW_UPDATE || !from_ub) atomic_fetch_add_explicit(&g_gw_nonupd_cnt, 1, memory_order_relaxed);
     if (kind == GW_OPAQUE || kind == GW_COPY) atomic_fetch_add_explicit(&g_gw_haz, 1, memory_order_relaxed);
     pthread_mutex_unlock(&g_tmu);
 }
+static void gw_add(int kind, uint64_t dst, uint64_t n, uint64_t src, uint32_t value, const void *data) { gw_add_ex(kind, dst, n, src, value, data, 0); }
 void vka_tex_gw_copy(uint64_t src, uint64_t dst, uint64_t n) { gw_add(GW_COPY, dst, n, src, 0, NULL); }
 void vka_tex_gw_fill(uint64_t dst, uint64_t n, uint32_t value) { gw_add(GW_FILL, dst, n, 0, value, NULL); }
-void vka_tex_gw_update(uint64_t dst, uint64_t n, const void *data) { gw_add(GW_UPDATE, dst, n, 0, 0, data); }
+void vka_tex_gw_update(uint64_t dst, uint64_t n, const void *data) { gw_add_ex(GW_UPDATE, dst, n, 0, 0, data, 0); }
+void vka_tex_gw_ub_update(uint64_t dst, uint64_t n, const void *data) { gw_add_ex(GW_UPDATE, dst, n, 0, 1, data, 1); }
 void vka_tex_gw_opaque(uint64_t dst, uint64_t n) { gw_add(GW_OPAQUE, dst, n, 0, 0, NULL); }
 // PEANUTS begin: stores through a storage texel buffer (vka_draw.c tbuf_view): an opaque write like any other (the textures over it are uploaded again once it is done),
 // with value 1 so that a read-only texel buffer over the range is not read through the CPU's copy while the write is not done (vka_tbuf.h; Final Fantasy Resonance's
@@ -1049,12 +1054,12 @@ static void gml_entry(void *arg, int k) {   // the bitmap: table entry k (1 + th
     uint64_t a = c->lo[k - 1], b = c->hi[k - 1];
     for (int j = g_ngw - 1; j >= 0 && j >= g_ngw - 32; j--) if (g_gw[j].kind == GW_OPAQUE && g_gw[j].lo <= a && g_gw[j].hi >= b) return;
     gw_grow(); g_gw[g_ngw++] = (gw_t){a, b, 0, g_gwseq++, c->fence, GW_OPAQUE, 0, NULL}; g_gml_pages += (b - a) >> 12;
-    atomic_fetch_add_explicit(&g_gw_nseq, 1, memory_order_release); atomic_fetch_add_explicit(&g_gw_haz, 1, memory_order_relaxed);
+    atomic_fetch_add_explicit(&g_gw_nseq, 1, memory_order_release); atomic_fetch_add_explicit(&g_gw_nonupd_cnt, 1, memory_order_relaxed); atomic_fetch_add_explicit(&g_gw_haz, 1, memory_order_relaxed);
 }
 static void gml_page(void *arg, uint64_t a) {   // the page-hash set of an older ABI: the 4 KiB page at a was written
     gml_ctx *c = arg;
     gw_grow(); g_gw[g_ngw++] = (gw_t){a, a + 4096, 0, g_gwseq++, c->fence, GW_OPAQUE, 0, NULL}; g_gml_pages++;
-    atomic_fetch_add_explicit(&g_gw_nseq, 1, memory_order_release); atomic_fetch_add_explicit(&g_gw_haz, 1, memory_order_relaxed);
+    atomic_fetch_add_explicit(&g_gw_nseq, 1, memory_order_release); atomic_fetch_add_explicit(&g_gw_nonupd_cnt, 1, memory_order_relaxed); atomic_fetch_add_explicit(&g_gw_haz, 1, memory_order_relaxed);
 }
 static void gml_poll(void) {   // caller holds g_tmu
     uint64_t done = vka_done();
@@ -2535,7 +2540,7 @@ static VkImageView image_view_locked(vka_img *im, VkFormat fmt, VkImageViewType 
     VkImageViewUsageCreateInfo vu = {VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO, .usage = vkfl_view_usage(im->usage, feats(fmt))};
     VkImageViewASTCDecodeModeEXT adm = {VK_STRUCTURE_TYPE_IMAGE_VIEW_ASTC_DECODE_MODE_EXT, .decodeMode = VK_FORMAT_R8G8B8A8_UNORM};
     const void *pnext = vu.usage != im->usage ? (const void *)&vu : NULL;
-    if (V.astc_decode_mode && fmt == VK_FORMAT_ASTC_4x4_UNORM_BLOCK && VKA_ENV("DM_VK_ASTC_UNORM8", V.driver_id == VK_DRIVER_ID_ARM_PROPRIETARY ? 1 : 0)) {
+    if (V.astc_decode_mode && fmt == VK_FORMAT_ASTC_4x4_UNORM_BLOCK && VKA_ENV("DM_VK_ASTC_UNORM8", (V.driver_id == VK_DRIVER_ID_ARM_PROPRIETARY || V.driver_id == VK_DRIVER_ID_MESA_PANVK) ? 1 : 0)) {
         adm.pNext = pnext;
         pnext = &adm;
     }
@@ -4840,6 +4845,7 @@ void vka_tex_prepare(VkCommandBuffer cb, uint64_t fence) {   // PEANUTS: image r
                                           w->kind == GW_COPY ? "copy" : w->kind == GW_FILL ? "fill" : w->kind == GW_UPDATE ? "inline update" : "store", (unsigned long long)w->lo, (unsigned long long)(w->hi - w->lo));
             }
             if (w->kind == GW_OPAQUE && w->value) atomic_fetch_sub_explicit(&g_gw_tb, 1, memory_order_relaxed);   // PEANUTS: (g_gw_tb)
+            if (w->kind != GW_UPDATE || !w->value) atomic_fetch_sub_explicit(&g_gw_nonupd_cnt, 1, memory_order_relaxed);
             if (w->kind == GW_OPAQUE || w->kind == GW_COPY) atomic_fetch_sub_explicit(&g_gw_haz, 1, memory_order_relaxed);
             free(w->data);
         }

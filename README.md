@@ -1,7 +1,7 @@
 <h1 align="center">Peanuts Native (Mali Edition)</h1>
 
 > [!IMPORTANT]
-> **ARM Mali / MediaTek Dimensity Fork (`v0.1.9-mali-v18`)** maintained by **NeeKinG**, based on [`igawa6/peanuts-native`](https://github.com/igawa6/peanuts-native) (`v0.1.9-1` / `21d8242`). See **[MALI.md](MALI.md)** for Mali-specific patches, benchmarks on Anbernic RG557 (Mali-G615 MC6), build steps, APK checksums, and credits.
+> **ARM Mali / MediaTek Dimensity Fork (`v0.1.9-mali-v19`)** maintained by **NeeKinG**, based on [`igawa6/peanuts-native`](https://github.com/igawa6/peanuts-native) (`v0.1.9-1` / `21d8242`). See **[MALI.md](MALI.md)** for Mali-specific patches, benchmarks on Anbernic RG557 (Mali-G615 MC6), **[PanVK Mali kbase](https://gitlab.com/pixel-king-group/mali-panvk)** driver compatibility, build steps, APK checksums, and credits.
 
 <p align="center">
   Nintendo Switch games running natively on Android dual-screen handhelds, with a live companion on the second screen.

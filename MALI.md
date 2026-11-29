@@ -1,8 +1,8 @@
-# Peanuts Native — Mali Edition (`v0.1.9-mali-v18`)
+# Peanuts Native — Mali Edition (`v0.1.9-mali-v19`)
 
 Fork maintained by **NeeKinG**, based on upstream [`igawa6/peanuts-native`](https://github.com/igawa6/peanuts-native) tag **`v0.1.9-1`** (commit `21d8242`).
 
-This fork adds bring-up compatibility, rendering correctness fixes, and TBDR Vulkan performance optimizations for **ARM Mali / MediaTek Dimensity** devices using the **system Android Vulkan driver** (no custom Turnip driver required).
+This fork adds bring-up compatibility, rendering correctness fixes, and TBDR Vulkan performance optimizations for **ARM Mali / MediaTek Dimensity** devices using either the **system Android Vulkan driver** or **[PanVK for Mali on `kbase` (Switch & CSF Edition)](https://gitlab.com/pixel-king-group/mali-panvk)**.
 
 ---
 
@@ -21,12 +21,14 @@ This fork adds bring-up compatibility, rendering correctness fixes, and TBDR Vul
    * **Selective AFBC disable via `VK_EXT_image_compression_control` (`DM_VK_MALI_NO_AFBC=1` default on ARM Mali):** disables AFBC on packed 10-bit formats (e.g. `A2B10G10R10` / `VkFormat 64`) and cross-layout mutable images to prevent Mali `r44p1` color/block artifacts while keeping AFBC active elsewhere (`DM_VK_MALI_NO_AFBC=2` disables AFBC on all uncompressed images).
    * **`NEAREST` sampler fallback on non-linear-filterable formats (`vka_samp_id_rec`)** and `DM_VK_NANSCAN` / `DM_VK_TEX_STATS` descriptor fallback when `VK_KHR_push_descriptor` is unavailable (`vka_nanscan.c`).
    * **Custom / PanVK driver loader diagnostics & Mali HAL hooks** (`dm/third_party/libadrenotools`, `vka_driver.c`).
-4. **ARM Mali TBDR & Sync Optimizations (`v17`–`v18`):**
+4. **ARM Mali TBDR, UBO Bloom & PanVK Support (`v17`–`v19`):**
    * Tuned chunking for Mali TBDR (`DM_VK_CHUNK=400`, `DM_VK_CHUNK_PASS=0`) to avoid mid-pass G-buffer store/reload overhead.
    * **Early GMEM32 compute skip** before pass close and without emitting trailing full barriers (`vka_dispatch_early_skip`).
-   * **Cross-pass deferred inline UB updates (`DM_VK_UB_DEFER_CROSS_PASS=1` default on ARM Mali)** with buffer-stage-scoped flush barriers and hardened texture/TBUF hazard checks.
-   * **Scoped pass-end & clear barriers (`DM_VK_RP_SCOPED_BAR=1` default on ARM Mali)** with deferred vertex-stage tracking (`vka_rp_barrier` / `vka_rp_vs_settle`) to improve vertex/tiler vs fragment overlap.
-   * Additional replay tuning: 64-entry deferred UBO cache (`ub_mc_*`), non-push graphics descriptor-set dedup (`DM_VK_SET_DEDUP`), `PRECISE` occlusion-query early close (`oq_report_ahead`), balanced encoder spin/batch (`vka_enc.c`), and SDK 34 CPU-only ADPF target (`16.67 ms`, `DM_VK_ADPF_CAP_PCT=50`).
+   * **Cross-pass deferred inline UB updates (`DM_VK_UB_DEFER_CROSS_PASS=1` default on ARM Mali & PanVK)** with buffer-stage-scoped flush barriers and hardened texture/TBUF hazard checks.
+   * **Scoped pass-end & clear barriers (`DM_VK_RP_SCOPED_BAR=1` default on ARM Mali & PanVK)** with deferred vertex-stage tracking (`vka_rp_barrier` / `vka_rp_vs_settle`) to improve vertex/tiler vs fragment overlap.
+   * **Deferred UBO Bloom filter (`vka_draw.c`):** expanded deferred UBO cache (`UB_MC = 128`) with a 256-bit 64 KiB-page Bloom filter (`UB.pbm[4]`) for fast overlap checks (`size <= 131072`).
+   * **Automatic `VK_DRIVER_ID_MESA_PANVK` TBDR defaults:** automatically enables the Mali TBDR & encoder optimizations (`CHUNK=400`, `CHUNK_PASS=0`, `RP_SCOPED_BAR=1`, `UB_DEFER_CROSS_PASS=1`, `SKIP_CS_GMEM32=1`, `ASTC_UNORM8=1`, `BATCH=4096/SPIN=80`) on custom PanVK builds (such as [`pixel-king-group/mali-panvk`](https://gitlab.com/pixel-king-group/mali-panvk)) while keeping proprietary ARM-only workarounds (`DM_VK_MALI_NO_AFBC`, `DM_VK_MALI_KEEP_RTVIEW`) disabled on PanVK.
+   * Additional replay tuning: non-push graphics descriptor-set dedup (`DM_VK_SET_DEDUP`), `PRECISE` occlusion-query early close (`oq_report_ahead`), balanced encoder spin/batch (`vka_enc.c`), and SDK 34 CPU-only ADPF target (`16.67 ms`, `DM_VK_ADPF_CAP_PCT=50`).
    * **User-controlled CPU core placement:** `Native_pinThreads` (*Use fast cores* in app settings) is left untouched so users on any Mali/Dimensity phone can freely toggle Prime/big core pinning according to their thermal budget.
 
 ---
@@ -35,11 +37,12 @@ This fork adds bring-up compatibility, rendering correctness fixes, and TBDR Vul
 
 Tested on **Anbernic RG557** (MediaTek Dimensity 8300 / `MT6897`, Mali-G615 MC6 driver `v1.r44p1`, 8 GB RAM, Android 14 / SDK 34) running *The Legend of Zelda: Breath of the Wild* (`01007EF00011E000` v1.6.0, native 720p handheld, 1x resolution):
 
-* **Turbo mode:** **`30.20 fps`** (`min 30.00`), 0 driver/game `[RED]` errors.
-* **Balanced mode (`cpu_mode=1`, `v17` baseline + `v18` `DM_VK_ASTC_UNORM8=1`):**
+* **Stock Mali — Turbo mode:** **`30.20 fps`** (`min 30.00`), GPU p50 `~12.9–13.0 ms`, `7.508 W` measured sustained battery draw, `0` driver/game `[RED]` errors.
+* **Stock Mali — Balanced mode (`cpu_mode=1`):**
   * Interiors: **`30.00 fps`** median.
-  * Heavy outdoors (`>= 3200` draws): **`25.5–26.0 fps`** (up to `27.0–27.5 fps` in `>= 4000`-draw vistas), with **`DM_VK_ASTC_UNORM8=1` saving `2.00 ms` GPU busy p50 (`31.60 -> 29.60 ms`) and `8.15 ms` p90 (`58.75 -> 50.60 ms`)** with clean image output.
+  * Heavy outdoors (`>= 3200` draws): **`25.8–26.3 fps`** (up to `27.0–27.5 fps` in `>= 4000`-draw vistas), with **`DM_VK_ASTC_UNORM8=1` saving `2.00 ms` GPU busy p50 (`31.60 -> 29.60 ms`) and `8.15 ms` p90 (`58.75 -> 50.60 ms`)** and clean image output.
   * Note: In Balanced mode, turning **Use fast cores** OFF reduces power draw and skin temperature spikes (`~6.29 W -> ~5.12 W`, `Thermal Status 3 -> 2` when excluding `cpu7` from replay) on GPU-bound scenes.
+* **Custom PanVK ([`pixel-king-group/mali-panvk`](https://gitlab.com/pixel-king-group/mali-panvk)) — Balanced mode:** **`23.5–23.8 fps`** (`24` overlay), `4.0` submits/frame (up from `20 fps` / `30.8` submits/frame without TBDR defaults), clean visuals, `0` `kbase` errors.
 
 ---
 
@@ -49,12 +52,12 @@ Public builds from this fork use:
 * **Application ID:** `dev.nxnative.android.mali`
 * **App Label:** `Peanuts Mali`
 * **Supported Profiles:** All **87** titles from Peanuts Native `0.1.9` (`gradle.properties`)
-* Because it uses the `.mali` application ID suffix, it can be installed alongside the official `Peanuts Native` release without overwriting it.
+* Because it uses the `.mali` application ID suffix, it can be installed alongside the official `Peanuts Native` release without overwriting it. Builds from `v18` onward share the same release signing certificate and can be updated in place without losing saves or shader/pipeline caches.
 
-### APK Verification (`peanuts-mali-0.1.9-v18.apk`)
+### APK Verification (`peanuts-mali-0.1.9-v19.apk`)
 
-* **Version:** `0.1.9-mali-v18` (`versionCode=18`)
-* **APK SHA-256:** `2b070b414d235a3177e04c81e7d878b052486f53086bdbd4ba9544df6880bc96`
+* **Version:** `0.1.9-mali-v19` (`versionCode=19`)
+* **APK SHA-256:** `904f29f5ca6844798963777e32948995fa412222dd357f1054941f810a407179`
 * **Signing Certificate DN:** `CN=Peanuts Mali, OU=NeeKinG, O=Pixel King Group`
 * **Certificate SHA-256:** `74a15f47da2f6b6b2749d154af61a00755cfc0c19b70a79d383ff174e2d9f832`
 
@@ -70,7 +73,7 @@ cd android/app
   -PnxApp=peanuts -PnxAppId=mali -PnxLabel="Peanuts Mali" \
   -PnxNdkVersion=30.0.16248370 -PnxCmakeVersion=3.31.6 \
   -PnxPackStage=/path/to/peanuts-stage/stage \
-  -PnxVersion=0.1.9-mali-v18 -PnxVersionCode=18
+  -PnxVersion=0.1.9-mali-v19 -PnxVersionCode=19
 ```
 
 ---

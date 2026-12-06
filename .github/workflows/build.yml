@@ -12,6 +12,11 @@ jobs:
         with:
           submodules: recursive
 
+      - name: Install zsh & native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y zsh cmake ninja-build python3
+
       - name: Set up JDK 21
         uses: actions/setup-java@v6
         with:
@@ -33,26 +38,26 @@ jobs:
           ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/29.0.13113456
           NDK: ${{ env.ANDROID_HOME }}/ndk/29.0.13113456
         run: |
-          if [ -f "peanuts/scripts/ondevice-stage.sh" ]; then
-            chmod +x peanuts/scripts/ondevice-stage.sh
-            ./peanuts/scripts/ondevice-stage.sh "$RUNNER_TEMP/peanuts-stage"
-          elif [ -f "android/ondevice/build.sh" ]; then
-            chmod +x android/ondevice/build.sh
-            mkdir -p "$RUNNER_TEMP/peanuts-stage"
-            ./android/ondevice/build.sh "$RUNNER_TEMP/peanuts-stage/stage"
-          fi
+          chmod +x peanuts/scripts/ondevice-stage.sh
+          ./peanuts/scripts/ondevice-stage.sh "$RUNNER_TEMP/peanuts-stage"
 
       - name: Compile APK with Gradle
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/29.0.13113456
+          NDK: ${{ env.ANDROID_HOME }}/ndk/29.0.13113456
         run: |
-          if [ ! -f "./gradlew" ] && [ -f "android/app/gradlew" ]; then
+          if [ -f "./gradlew" ]; then
+            chmod +x gradlew
+            ./gradlew -PnxApp=peanuts -PnxPackEngine=native -PnxPackStage="$RUNNER_TEMP/peanuts-stage/stage" assembleDebug --no-daemon
+          elif [ -f "android/gradlew" ]; then
+            cd android
+            chmod +x gradlew
+            ./gradlew -PnxApp=peanuts -PnxPackEngine=native -PnxPackStage="$RUNNER_TEMP/peanuts-stage/stage" assembleDebug --no-daemon
+          else
             cd android/app
+            chmod +x gradlew
+            ./gradlew -PnxApp=peanuts -PnxPackEngine=native -PnxPackStage="$RUNNER_TEMP/peanuts-stage/stage" assembleDebug --no-daemon
           fi
-          chmod +x gradlew
-          ./gradlew assembleDebug \
-            -PnxApp=peanuts \
-            -PnxPackEngine=native \
-            -PnxPackStage="$RUNNER_TEMP/peanuts-stage/stage" \
-            --no-daemon
 
       - name: Upload compiled APK
         uses: actions/upload-artifact@v4

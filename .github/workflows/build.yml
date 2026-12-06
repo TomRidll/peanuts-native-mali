@@ -8,24 +8,30 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository & submodules
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           submodules: recursive
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           java-version: '21'
           distribution: 'temurin'
 
-      - name: Install Android NDK r29 & CMake
+      - name: Set up Android SDK & sdkmanager
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools'
+
+      - name: Install Android NDK r29 & Build Tools
         run: |
+          yes | sdkmanager --licenses >/dev/null
           sdkmanager "ndk;29.0.13113456" "cmake;3.22.1" "platforms;android-35" "build-tools;35.0.0"
 
       - name: Build on-device packer stage
         env:
-          ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/29.0.13113456
-          NDK: ${{ env.ANDROID_SDK_ROOT }}/ndk/29.0.13113456
+          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/29.0.13113456
+          NDK: ${{ env.ANDROID_HOME }}/ndk/29.0.13113456
         run: |
           if [ -f "peanuts/scripts/ondevice-stage.sh" ]; then
             chmod +x peanuts/scripts/ondevice-stage.sh
@@ -38,6 +44,9 @@ jobs:
 
       - name: Compile APK with Gradle
         run: |
+          if [ ! -f "./gradlew" ] && [ -f "android/app/gradlew" ]; then
+            cd android/app
+          fi
           chmod +x gradlew
           ./gradlew assembleDebug \
             -PnxApp=peanuts \
